@@ -43,7 +43,8 @@ function patch(targets: PatchTarget[], dest: SState, level: number): void {
       if (t.state[trField] === 0
           && t.state.type !== StateType.Symbol
           && t.state.type !== StateType.Any
-          && t.state.type !== StateType.Value) {
+          && t.state.type !== StateType.Value
+          && !(t.state.type === StateType.Not && trField === 'transition1')) {
         t.state[trField] = TransitionNone;
       }
     }
@@ -160,6 +161,7 @@ function buildFA(t: SemNode, level: number, stateCount: { count: number }): FAFr
   if (semeq(sym, SYMBOLS.SEMTREX_ZERO_OR_MORE)) {
     if (c !== 1) throw new Error('Star must have 1 child');
     const s = createState(StateType.Split);
+    s.transition1 = level;
     stateCount.count++;
 
     const inner = buildFA(childAt(t, 1)!, level, stateCount);
@@ -172,6 +174,7 @@ function buildFA(t: SemNode, level: number, stateCount: { count: number }): FAFr
   if (semeq(sym, SYMBOLS.SEMTREX_ONE_OR_MORE)) {
     if (c !== 1) throw new Error('Plus must have 1 child');
     const s = createState(StateType.Split);
+    s.transition1 = level;
     stateCount.count++;
 
     const inner = buildFA(childAt(t, 1)!, level, stateCount);
@@ -184,6 +187,7 @@ function buildFA(t: SemNode, level: number, stateCount: { count: number }): FAFr
   if (semeq(sym, SYMBOLS.SEMTREX_ZERO_OR_ONE)) {
     if (c !== 1) throw new Error('Question must have 1 child');
     const s = createState(StateType.Split);
+    s.transition1 = level;
     stateCount.count++;
 
     const inner = buildFA(childAt(t, 1)!, level, stateCount);
@@ -206,6 +210,11 @@ function buildFA(t: SemNode, level: number, stateCount: { count: number }): FAFr
 
     const closeState = createState(StateType.GroupClose);
     stateCount.count++;
+    // The close's out edge carries the transition from the group's level to
+    // whatever follows, so a group that ends deeper than its level pops the
+    // cursor back for the rest of the pattern (C leaves this edge
+    // TransitionNone and fails such continuations — deliberate fix).
+    closeState.transition = level;
     closeState.data = { kind: 'groupClose', groupClose: { openState } };
 
     patch(inner.outputs, closeState, level);
@@ -228,6 +237,8 @@ function buildFA(t: SemNode, level: number, stateCount: { count: number }): FAFr
     if (c !== 1) throw new Error('Not must have 1 child');
     const s = createState(StateType.Not);
     stateCount.count++;
+    // ~X consumes one node, so its exit edge moves on like a literal's.
+    s.transition1 = level;
 
     const inner = buildFA(childAt(t, 1)!, level, stateCount);
     s.out = inner.start;

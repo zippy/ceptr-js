@@ -33,9 +33,14 @@ function makeTestSem(): SemTable {
   sem.defineSymbol(0, NULL_STRUCTURE, 'TASK');
   sem.defineSymbol(0, STR, 'TITLE');
   sem.defineSymbol(0, STR, 'STATUS');
+  sem.defineSymbol(0, STR, 'COMMENT');
   sem.defineSymbol(0, INT, 'PRIORITY');
   sem.defineSymbol(0, NULL_STRUCTURE, 'DEEP');
   sem.defineSymbol(0, NULL_STRUCTURE, 'DEEPER');
+  sem.defineSymbol(0, NULL_STRUCTURE, 'g');
+  sem.defineSymbol(0, NULL_STRUCTURE, 'h');
+  sem.defineSymbol(0, NULL_STRUCTURE, 'c');
+  sem.defineSymbol(0, NULL_STRUCTURE, 'x');
   return sem;
 }
 
@@ -249,6 +254,203 @@ describe('Semtrex capture groups', () => {
     const nodes = getMatchedNodes(tree, results![0]);
     expect(nodes.length).toBeGreaterThanOrEqual(1);
     expect(nodes[0].surface).toBe('hello');
+  });
+});
+
+describe('Captures across matcher backtracking', () => {
+  const sem = makeTestSem();
+
+  // TASK { A { COMMENT, COMMENT }, B }
+  function taskTree(): SemNode {
+    const task = newRoot(sym(sem, 'TASK'));
+    const a = newEmpty(task, sym(sem, 'A'));
+    newStr(a, sym(sem, 'COMMENT'), 'one');
+    newStr(a, sym(sem, 'COMMENT'), 'two');
+    newEmpty(task, sym(sem, 'B'));
+    return task;
+  }
+
+  // TASK { COMMENT, COMMENT, STATUS }
+  function commentsTree(): SemNode {
+    const task = newRoot(sym(sem, 'TASK'));
+    newStr(task, sym(sem, 'COMMENT'), 'one');
+    newStr(task, sym(sem, 'COMMENT'), 'two');
+    newStr(task, sym(sem, 'STATUS'), 'open');
+    return task;
+  }
+
+  it('keeps a closed group when a later sequence item backtracks', () => {
+    const results = matchr(parseSemtrex(sem, '/TASK/(<c:COMMENT+>,STATUS)'), commentsTree());
+    expect(results).not.toBeNull();
+    expect(results!.length).toBe(1);
+    expect(semeq(results![0].symbol, sym(sem, 'c'))).toBe(true);
+    expect(results![0].path).toEqual([1]);
+    expect(results![0].siblingsCount).toBe(2);
+  });
+
+  it('keeps every iteration capture of a repeated group', () => {
+    const results = matchr(parseSemtrex(sem, '/TASK/(<x:COMMENT|STATUS>)+'), commentsTree());
+    expect(results!.length).toBe(3);
+    expect(results!.map(r => r.path)).toEqual([[1], [2], [3]]);
+  });
+
+  it('reports a group whose body consumed no node with siblings 0', () => {
+    // TASK{B}: <c:COMMENT*> opens a group at B but matches nothing.
+    // C __fix reports it with SIBLINGS_COUNT 0; so do ceptr-js and ceptr-rs.
+    const task = newRoot(sym(sem, 'TASK'));
+    newEmpty(task, sym(sem, 'B'));
+    const results = matchr(parseSemtrex(sem, '/TASK/<c:COMMENT*>'), task);
+    expect(results).not.toBeNull();
+    expect(results!.length).toBe(1);
+    expect(results![0].path).toEqual([1]);
+    expect(results![0].siblingsCount).toBe(0);
+  });
+
+  it('counts a successful ~ as covering the node', () => {
+    const results = matchr(parseSemtrex(sem, '/TASK/<g:~TITLE>'), taskTree());
+    expect(results!.length).toBe(1);
+    expect(results![0].path).toEqual([1]);
+    expect(results![0].siblingsCount).toBe(1);
+  });
+
+  it('counts to the end of the sibling list when the end cursor is null', () => {
+    const results = matchr(parseSemtrex(sem, '/TASK/<c:COMMENT+>'), commentsTree());
+    expect(results!.length).toBe(1);
+    expect(results![0].path).toEqual([1]);
+    expect(results![0].siblingsCount).toBe(2);
+  });
+
+  it('does not run off the end when the body descended into a child', () => {
+    // The COMMENTs live inside A; the group covered only A itself.
+    const results = matchr(parseSemtrex(sem, '/TASK/<g:A/COMMENT+>'), taskTree());
+    expect(results!.length).toBe(1);
+    expect(results![0].path).toEqual([1]);
+    expect(results![0].siblingsCount).toBe(1);
+  });
+
+  it('keeps nested captures inside a group that matched one sibling', () => {
+    const results = matchr(parseSemtrex(sem, '/TASK/<g:A/<c:COMMENT+>>'), taskTree());
+    expect(results!.length).toBe(1);
+    expect(results![0].path).toEqual([1]);
+    expect(results![0].siblingsCount).toBe(1);
+    expect(results![0].children.length).toBe(1);
+    expect(results![0].children[0].path).toEqual([1, 1]);
+    expect(results![0].children[0].siblingsCount).toBe(2);
+  });
+
+  it('captures a repeated group inside a descent (%)', () => {
+    const results = matchr(parseSemtrex(sem, '/%<c:COMMENT+>'), taskTree());
+    expect(results!.length).toBe(1);
+    expect(results![0].path).toEqual([1, 1]);
+    expect(results![0].siblingsCount).toBe(2);
+  });
+});
+
+describe('Group around a descent followed by a sibling', () => {
+  const sem = makeTestSem();
+
+  // TASK { DEEP { DEEPER { A, B }, C }, A { COMMENT }, B }
+  function deepTaskTree(): SemNode {
+    const task = newRoot(sym(sem, 'TASK'));
+    const deep = newEmpty(task, sym(sem, 'DEEP'));
+    const deeper = newEmpty(deep, sym(sem, 'DEEPER'));
+    newEmpty(deeper, sym(sem, 'A'));
+    newEmpty(deeper, sym(sem, 'B'));
+    newEmpty(deep, sym(sem, 'C'));
+    const a = newEmpty(task, sym(sem, 'A'));
+    newStr(a, sym(sem, 'COMMENT'), 'q');
+    newEmpty(task, sym(sem, 'B'));
+    return task;
+  }
+
+  it('matches (DEEP/<g:DEEPER/.*>,A) and reports the group path', () => {
+    const results = matchr(parseSemtrex(sem, '/TASK/(DEEP/<g:DEEPER/.*>,A)'), deepTaskTree());
+    expect(results).not.toBeNull();
+    expect(results!.length).toBe(1);
+    expect(results![0].path).toEqual([1, 1]);
+    expect(results![0].siblingsCount).toBe(1);
+  });
+
+  it('matches (DEEP/<g:DEEPER/A*>,A) and (DEEP/<g:DEEPER/A?>,A)', () => {
+    const tree = deepTaskTree();
+    expect(match(parseSemtrex(sem, '/TASK/(DEEP/<g:DEEPER/A*>,A)'), tree)).toBe(true);
+    expect(match(parseSemtrex(sem, '/TASK/(DEEP/<g:DEEPER/A?>,A)'), tree)).toBe(true);
+  });
+
+  it('matches (DEEP/<g:DEEPER/(A,B)>,A)', () => {
+    const results = matchr(parseSemtrex(sem, '/TASK/(DEEP/<g:DEEPER/(A,B)>,A)'), deepTaskTree());
+    expect(results).not.toBeNull();
+    expect(results![0].path).toEqual([1, 1]);
+    expect(results![0].siblingsCount).toBe(1);
+  });
+
+  it('matches (<g:A/COMMENT+>,<h:B>) — group body descends, then h sibling', () => {
+    const task = newRoot(sym(sem, 'TASK'));
+    const a = newEmpty(task, sym(sem, 'A'));
+    newStr(a, sym(sem, 'COMMENT'), 'one');
+    newStr(a, sym(sem, 'COMMENT'), 'two');
+    newEmpty(task, sym(sem, 'B'));
+    const results = matchr(parseSemtrex(sem, '/TASK/(<g:A/COMMENT+>,<h:B>)'), task);
+    expect(results).not.toBeNull();
+    expect(results!.length).toBe(2);
+    expect(results![0].path).toEqual([1]);
+    expect(results![1].path).toEqual([2]);
+  });
+});
+
+describe('Matching a subtree that has a parent', () => {
+  const sem = makeTestSem();
+
+  // The DEEP child of TASK { DEEP { DEEPER { A, B }, C }, A { COMMENT }, B }
+  function deepSubtree(): SemNode {
+    const task = newRoot(sym(sem, 'TASK'));
+    const deep = newEmpty(task, sym(sem, 'DEEP'));
+    const deeper = newEmpty(deep, sym(sem, 'DEEPER'));
+    newEmpty(deeper, sym(sem, 'A'));
+    newEmpty(deeper, sym(sem, 'B'));
+    newEmpty(deep, sym(sem, 'C'));
+    const a = newEmpty(task, sym(sem, 'A'));
+    newStr(a, sym(sem, 'COMMENT'), 'q');
+    newEmpty(task, sym(sem, 'B'));
+    return childAt(task, 1)!;
+  }
+
+  it('captures inside the subtree with paths relative to the matched node', () => {
+    const results = matchr(parseSemtrex(sem, '/DEEP/<g:DEEPER/(A,B)>'), deepSubtree());
+    expect(results).not.toBeNull();
+    expect(results![0].path).toEqual([1]);
+    expect(results![0].siblingsCount).toBe(1);
+  });
+
+  it('keeps group + sibling captures in a subtree', () => {
+    const results = matchr(parseSemtrex(sem, '/DEEP/(<g:DEEPER>,<h:C>)'), deepSubtree());
+    expect(results!.map(r => r.path)).toEqual([[1], [2]]);
+  });
+
+  it('getMatchedNodes on the subtree returns the captured nodes', () => {
+    const subtree = deepSubtree();
+    const results = matchr(parseSemtrex(sem, '/DEEP/(<g:DEEPER>,<h:C>)'), subtree)!;
+    expect(getMatchedNodes(subtree, results[0])).toEqual([childAt(subtree, 1)]);
+    expect(getMatchedNodes(subtree, results[1])).toEqual([childAt(subtree, 2)]);
+  });
+
+  it('a sequence cannot run past the matched node into its siblings', () => {
+    // (A,B) against the A child of TASK{A,B}: B is outside the subject.
+    const task = newRoot(sym(sem, 'TASK'));
+    const a = newEmpty(task, sym(sem, 'A'));
+    newEmpty(task, sym(sem, 'B'));
+    expect(match(parseSemtrex(sem, '/(A,B)'), a)).toBe(false);
+  });
+
+  it('walk (%) stays inside the subtree', () => {
+    // The only COMMENT is under TASK's A, outside the DEEP subtree.
+    expect(matchr(parseSemtrex(sem, '/%<c:COMMENT>'), deepSubtree())).toBeNull();
+  });
+
+  it('walk (%) in a subtree matches groups anywhere below', () => {
+    const results = matchr(parseSemtrex(sem, '/%<g:DEEPER/(A,B)>'), deepSubtree());
+    expect(results).not.toBeNull();
+    expect(results![0].path).toEqual([1]);
   });
 });
 
